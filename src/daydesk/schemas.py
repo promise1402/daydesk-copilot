@@ -1,6 +1,6 @@
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, FiniteFloat, StringConstraints
 
 NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -15,6 +15,11 @@ class NoteChunk(BaseModel):
     source: str = Field(min_length=1)
     chunk_index: int = Field(ge=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class EmbeddedChunk(BaseModel):
+    chunk: NoteChunk
+    embedding: list[FiniteFloat] = Field(min_length=1)
 
 
 class SearchQuery(BaseModel):
