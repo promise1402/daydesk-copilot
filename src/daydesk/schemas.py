@@ -11,8 +11,8 @@ class NoteDocument(BaseModel):
 
 
 class NoteChunk(BaseModel):
-    text: NonEmptyString
-    source: NonEmptyString
+    text: str = Field(min_length=1)
+    source: str = Field(min_length=1)
     chunk_index: int = Field(ge=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
