@@ -1,0 +1,24 @@
+from typing import Annotated, Any
+
+from pydantic import BaseModel, Field, StringConstraints
+
+NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class NoteChunk(BaseModel):
+    text: NonEmptyString
+    source: NonEmptyString
+    chunk_index: int = Field(ge=0)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class SearchQuery(BaseModel):
+    query: NonEmptyString
+    top_k: int = Field(default=5, ge=1)
+
+
+class RetrievedChunk(BaseModel):
+    text: NonEmptyString
+    source: NonEmptyString
+    chunk_index: int = Field(ge=0)
+    score: float = Field(allow_inf_nan=False)
