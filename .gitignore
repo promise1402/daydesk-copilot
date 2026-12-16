@@ -6,4 +6,5 @@ __pycache__/
 *.py[cod]
 data/index/
 data/state/
+data/models/
 .pytest_cache/
