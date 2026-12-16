@@ -5,6 +5,11 @@ from pydantic import BaseModel, Field, StringConstraints
 NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
+class NoteDocument(BaseModel):
+    source: str
+    content: str
+
+
 class NoteChunk(BaseModel):
     text: NonEmptyString
     source: NonEmptyString
