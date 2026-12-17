@@ -17,15 +17,21 @@ class EmbeddingTests(unittest.TestCase):
     def test_default_configuration(self) -> None:
         original_model = config.EMBEDDING_MODEL
         original_device = config.EMBEDDING_DEVICE
+        original_vector_store_path = config.VECTOR_STORE_PATH
+        original_vector_store_collection = config.VECTOR_STORE_COLLECTION
         original_load_dotenv = config.load_dotenv
         try:
             with patch.dict(os.environ, {}, clear=True), patch("dotenv.load_dotenv"):
                 importlib.reload(config)
             self.assertEqual(config.EMBEDDING_MODEL, "BAAI/bge-small-en-v1.5")
             self.assertEqual(config.EMBEDDING_DEVICE, "cpu")
+            self.assertEqual(config.VECTOR_STORE_PATH, "data/index/")
+            self.assertEqual(config.VECTOR_STORE_COLLECTION, "daydesk_chunks")
         finally:
             config.EMBEDDING_MODEL = original_model
             config.EMBEDDING_DEVICE = original_device
+            config.VECTOR_STORE_PATH = original_vector_store_path
+            config.VECTOR_STORE_COLLECTION = original_vector_store_collection
             config.load_dotenv = original_load_dotenv
 
     def test_loads_configured_model_with_configured_device(self) -> None:
