@@ -20,3 +20,22 @@ fi
 The second command leaves the already-satisfied CPU PyTorch dependency in place.
 To use a GPU, install a PyTorch build compatible with that GPU and set
 `EMBEDDING_DEVICE=cuda`.
+
+## Local persistent vector store
+
+DayDesk stores embedded note chunks in a local ChromaDB collection for semantic
+similarity search. ChromaDB persists its index on disk; by default it uses
+`data/index/` relative to the working directory. Set `VECTOR_STORE_PATH` or
+`VECTOR_STORE_COLLECTION` in `.env` to change the location or collection name.
+
+Pass existing `EmbeddedChunk` objects to `upsert_chunks`; the store saves their
+text, vectors, and metadata without generating embeddings. Search takes an
+already-generated query embedding and returns `RetrievedChunk` results:
+
+```python
+from daydesk.vector_store import VectorStore
+
+store = VectorStore()
+store.upsert_chunks(embedded_chunks)
+results = store.search(query_embedding, top_k=5)
+```
