@@ -19,6 +19,7 @@ class EmbeddingTests(unittest.TestCase):
         original_device = config.EMBEDDING_DEVICE
         original_vector_store_path = config.VECTOR_STORE_PATH
         original_vector_store_collection = config.VECTOR_STORE_COLLECTION
+        original_llm_model_path = config.LLM_MODEL_PATH
         original_load_dotenv = config.load_dotenv
         try:
             with patch.dict(os.environ, {}, clear=True), patch("dotenv.load_dotenv"):
@@ -27,11 +28,16 @@ class EmbeddingTests(unittest.TestCase):
             self.assertEqual(config.EMBEDDING_DEVICE, "cpu")
             self.assertEqual(config.VECTOR_STORE_PATH, "data/index/")
             self.assertEqual(config.VECTOR_STORE_COLLECTION, "daydesk_chunks")
+            self.assertEqual(
+                config.LLM_MODEL_PATH,
+                "data/models/qwen3-1.7b-gguf/Qwen3-1.7B-Q8_0.gguf",
+            )
         finally:
             config.EMBEDDING_MODEL = original_model
             config.EMBEDDING_DEVICE = original_device
             config.VECTOR_STORE_PATH = original_vector_store_path
             config.VECTOR_STORE_COLLECTION = original_vector_store_collection
+            config.LLM_MODEL_PATH = original_llm_model_path
             config.load_dotenv = original_load_dotenv
 
     def test_loads_configured_model_with_configured_device(self) -> None:

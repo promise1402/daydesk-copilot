@@ -57,3 +57,15 @@ model = load_embedding_model()
 store = VectorStore()
 results = retrieve_chunks("What did I decide about the project?", model, store)
 ```
+
+## Local CPU LLM
+
+Load the configured local GGUF model explicitly with `load_llm()`. The model
+runs on the CPU without GPU offloading; keep and reuse the returned instance
+instead of loading it for every question.
+
+```python
+from daydesk.llm import load_llm
+
+llm = load_llm()
+```
