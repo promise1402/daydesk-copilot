@@ -39,3 +39,21 @@ store = VectorStore()
 store.upsert_chunks(embedded_chunks)
 results = store.search(query_embedding, top_k=5)
 ```
+
+## Local note retrieval
+
+`retrieve_chunks` validates a natural-language question, encodes it with the
+already-loaded embedding model using normalized embeddings, and asks the
+already-open ChromaDB vector store for the top matches. Reuse the same model
+and store across questions. Each result includes the note source and a cosine
+similarity score.
+
+```python
+from daydesk.embeddings import load_embedding_model
+from daydesk.retrieval import retrieve_chunks
+from daydesk.vector_store import VectorStore
+
+model = load_embedding_model()
+store = VectorStore()
+results = retrieve_chunks("What did I decide about the project?", model, store)
+```
