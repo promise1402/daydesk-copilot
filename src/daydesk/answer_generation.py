@@ -33,12 +33,14 @@ _SYSTEM_PROMPT = (
 def generate_answer(
     question: str,
     retrieved_chunks: Sequence[RetrievedChunk],
-    model: Llama,
+    model: Llama | None = None,
 ) -> GeneratedAnswer:
     """Generate an answer grounded in retrieved notes and map its citations."""
     search_query = SearchQuery(query=question)
     if not retrieved_chunks:
         return GeneratedAnswer(answer=_ABSTENTION_ANSWER)
+    if model is None:
+        raise ValueError("model is required when retrieved chunks are provided")
 
     included_chunks: list[RetrievedChunk] = []
     for chunk in retrieved_chunks:

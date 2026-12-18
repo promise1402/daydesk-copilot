@@ -1,11 +1,14 @@
+import os
 import tempfile
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
+import daydesk.vector_store as vector_store_module
+from daydesk.config import PROJECT_ROOT
 from daydesk.schemas import EmbeddedChunk, NoteChunk, RetrievedChunk
 from daydesk.vector_store import VectorStore
 
@@ -74,6 +77,46 @@ class VectorStoreTests(unittest.TestCase):
                 matches["metadatas"],
             )
         }
+
+    def test_relative_paths_resolve_from_project_root_outside_project_cwd(self) -> None:
+        original_directory = Path.cwd()
+        with tempfile.TemporaryDirectory() as working_directory:
+            try:
+                os.chdir(working_directory)
+                client = Mock()
+                with (
+                    patch.object(
+                        vector_store_module,
+                        "VECTOR_STORE_PATH",
+                        "data/index/",
+                    ),
+                    patch.object(
+                        vector_store_module.chromadb,
+                        "PersistentClient",
+                        return_value=client,
+                    ) as client_factory,
+                ):
+                    store = VectorStore()
+            finally:
+                os.chdir(original_directory)
+
+        expected_path = (PROJECT_ROOT / "data" / "index").resolve()
+        self.assertEqual(store.path, expected_path)
+        client_factory.assert_called_once_with(path=str(expected_path))
+
+    def test_explicit_absolute_vector_store_path_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            absolute_path = Path(directory) / "index"
+            client = Mock()
+            with patch.object(
+                vector_store_module.chromadb,
+                "PersistentClient",
+                return_value=client,
+            ) as client_factory:
+                store = VectorStore(path=absolute_path)
+
+        self.assertEqual(store.path, absolute_path.resolve())
+        client_factory.assert_called_once_with(path=str(absolute_path.resolve()))
 
     def test_creates_collection_and_empty_search_returns_no_results(self) -> None:
         results = self.store.search([1.0, 0.0])

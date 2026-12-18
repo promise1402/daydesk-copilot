@@ -1,6 +1,8 @@
 import importlib
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import daydesk.config as config
@@ -17,17 +19,29 @@ class EmbeddingTests(unittest.TestCase):
     def test_default_configuration(self) -> None:
         original_model = config.EMBEDDING_MODEL
         original_device = config.EMBEDDING_DEVICE
+        original_notes_dir = config.NOTES_DIR
         original_vector_store_path = config.VECTOR_STORE_PATH
         original_vector_store_collection = config.VECTOR_STORE_COLLECTION
+        original_embedding_cache_path = config.EMBEDDING_CACHE_PATH
+        original_local_embedding_model_path = config.LOCAL_EMBEDDING_MODEL_PATH
         original_llm_model_path = config.LLM_MODEL_PATH
         original_load_dotenv = config.load_dotenv
         try:
             with patch.dict(os.environ, {}, clear=True), patch("dotenv.load_dotenv"):
                 importlib.reload(config)
+            self.assertEqual(config.NOTES_DIR, "data/notes/")
+            self.assertEqual(
+                config.resolve_notes_dir(),
+                config.PROJECT_ROOT / "data" / "notes",
+            )
             self.assertEqual(config.EMBEDDING_MODEL, "BAAI/bge-small-en-v1.5")
             self.assertEqual(config.EMBEDDING_DEVICE, "cpu")
             self.assertEqual(config.VECTOR_STORE_PATH, "data/index/")
             self.assertEqual(config.VECTOR_STORE_COLLECTION, "daydesk_chunks")
+            self.assertEqual(
+                config.EMBEDDING_CACHE_PATH,
+                config.PROJECT_ROOT / "data" / "models",
+            )
             self.assertEqual(
                 config.LLM_MODEL_PATH,
                 "data/models/qwen3-1.7b-gguf/Qwen3-1.7B-Q8_0.gguf",
@@ -35,36 +49,118 @@ class EmbeddingTests(unittest.TestCase):
         finally:
             config.EMBEDDING_MODEL = original_model
             config.EMBEDDING_DEVICE = original_device
+            config.NOTES_DIR = original_notes_dir
             config.VECTOR_STORE_PATH = original_vector_store_path
             config.VECTOR_STORE_COLLECTION = original_vector_store_collection
+            config.EMBEDDING_CACHE_PATH = original_embedding_cache_path
+            config.LOCAL_EMBEDDING_MODEL_PATH = original_local_embedding_model_path
             config.LLM_MODEL_PATH = original_llm_model_path
+            config.load_dotenv = original_load_dotenv
+
+    def test_resolves_valid_relative_and_absolute_notes_directories(self) -> None:
+        relative_directory = "custom/notes"
+        with patch.object(config, "NOTES_DIR", relative_directory):
+            self.assertEqual(
+                config.resolve_notes_dir(),
+                (config.PROJECT_ROOT / relative_directory).resolve(),
+            )
+
+        with tempfile.TemporaryDirectory() as absolute_directory:
+            with patch.object(config, "NOTES_DIR", absolute_directory):
+                self.assertEqual(
+                    config.resolve_notes_dir(),
+                    Path(absolute_directory).resolve(),
+                )
+
+    def test_rejects_empty_and_whitespace_notes_directories(self) -> None:
+        for invalid_directory in ("", "   "):
+            with self.subTest(notes_dir=repr(invalid_directory)):
+                with patch.object(config, "NOTES_DIR", invalid_directory):
+                    with self.assertRaisesRegex(ValueError, "NOTES_DIR"):
+                        config.resolve_notes_dir()
+
+    def test_blank_notes_dir_environment_values_are_not_defaulted(self) -> None:
+        original_notes_dir = config.NOTES_DIR
+        original_load_dotenv = config.load_dotenv
+        try:
+            for invalid_directory in ("", "   "):
+                with self.subTest(notes_dir=repr(invalid_directory)):
+                    with (
+                        patch.dict(os.environ, {"NOTES_DIR": invalid_directory}),
+                        patch("dotenv.load_dotenv"),
+                    ):
+                        importlib.reload(config)
+
+                    self.assertEqual(config.NOTES_DIR, invalid_directory)
+                    with self.assertRaisesRegex(ValueError, "NOTES_DIR"):
+                        config.resolve_notes_dir()
+        finally:
+            config.NOTES_DIR = original_notes_dir
             config.load_dotenv = original_load_dotenv
 
     def test_loads_configured_model_with_configured_device(self) -> None:
         model = Mock()
-        with patch.object(embeddings, "SentenceTransformer", return_value=model) as loader:
+        cache_path = "/project/data/models"
+        with (
+            patch.object(embeddings, "EMBEDDING_DEVICE", "cpu"),
+            patch.object(
+                embeddings,
+                "LOCAL_EMBEDDING_MODEL_PATH",
+                Path("/missing/bge-model"),
+            ),
+            patch.object(embeddings, "EMBEDDING_CACHE_PATH", Path(cache_path)),
+            patch.object(
+                embeddings,
+                "SentenceTransformer",
+                return_value=model,
+            ) as loader,
+        ):
             loaded_model = load_embedding_model()
 
         self.assertIs(loaded_model, model)
         loader.assert_called_once_with(
             embeddings.EMBEDDING_MODEL,
-            device=embeddings.EMBEDDING_DEVICE,
+            device="cpu",
+            cache_folder=cache_path,
         )
 
-    def test_loads_custom_model_and_device(self) -> None:
-        model = Mock()
+    def test_rejects_non_cpu_embedding_device_before_loading(self) -> None:
         with (
             patch.multiple(
                 embeddings,
                 EMBEDDING_MODEL="local/custom-model",
                 EMBEDDING_DEVICE="cuda",
             ),
-            patch.object(embeddings, "SentenceTransformer", return_value=model) as loader,
+            patch.object(embeddings, "SentenceTransformer") as loader,
+        ):
+            with self.assertRaisesRegex(ValueError, "Only CPU"):
+                load_embedding_model()
+        loader.assert_not_called()
+
+    def test_uses_existing_local_default_model_without_downloading(self) -> None:
+        model = Mock()
+        with (
+            tempfile.TemporaryDirectory() as local_model_directory,
+            patch.object(embeddings, "EMBEDDING_DEVICE", "cpu"),
+            patch.object(
+                embeddings,
+                "LOCAL_EMBEDDING_MODEL_PATH",
+                Path(local_model_directory),
+            ),
+            patch.object(
+                embeddings,
+                "SentenceTransformer",
+                return_value=model,
+            ) as loader,
         ):
             loaded_model = load_embedding_model()
 
         self.assertIs(loaded_model, model)
-        loader.assert_called_once_with("local/custom-model", device="cuda")
+        loader.assert_called_once_with(
+            local_model_directory,
+            device="cpu",
+            cache_folder=str(embeddings.EMBEDDING_CACHE_PATH),
+        )
 
     def test_empty_input_does_not_call_model(self) -> None:
         model = Mock()

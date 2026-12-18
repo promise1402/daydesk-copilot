@@ -7,4 +7,7 @@ __pycache__/
 data/index/
 data/state/
 data/models/
+data/notes/**/*.[mM][dD]
+data/notes/**/*.[tT][xX][tT]
+!data/notes/sample.md
 .pytest_cache/

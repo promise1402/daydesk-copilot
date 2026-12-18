@@ -171,6 +171,20 @@ class AnswerGenerationTests(unittest.TestCase):
         self.model.tokenize.assert_not_called()
         self.model.create_chat_completion.assert_not_called()
 
+    def test_empty_retrieval_does_not_require_a_model(self) -> None:
+        result = generate_answer("Question", [], model=None)
+
+        self.assertEqual(
+            result.answer,
+            "The available notes do not contain enough information to answer this question.",
+        )
+        self.assertEqual(result.citations, [])
+        self.assertEqual(result.invalid_reference_ids, [])
+
+    def test_non_empty_retrieval_requires_a_model(self) -> None:
+        with self.assertRaisesRegex(ValueError, "model is required"):
+            generate_answer("Question", self.chunks, model=None)
+
     def test_returns_model_generated_abstention(self) -> None:
         abstention = "The notes do not contain enough information to answer."
         self.model.create_chat_completion.return_value["choices"][0]["message"][

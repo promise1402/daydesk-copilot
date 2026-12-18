@@ -1,12 +1,30 @@
 from sentence_transformers import SentenceTransformer
 
-from daydesk.config import EMBEDDING_DEVICE, EMBEDDING_MODEL
+from daydesk.config import (
+    EMBEDDING_CACHE_PATH,
+    EMBEDDING_DEVICE,
+    EMBEDDING_MODEL,
+    LOCAL_EMBEDDING_MODEL_PATH,
+)
 from daydesk.schemas import EmbeddedChunk, NoteChunk
 
 
 def load_embedding_model() -> SentenceTransformer:
+    if EMBEDDING_DEVICE.strip().lower() != "cpu":
+        raise ValueError("Only CPU embedding inference is supported")
+
+    model_path = (
+        str(LOCAL_EMBEDDING_MODEL_PATH)
+        if EMBEDDING_MODEL == "BAAI/bge-small-en-v1.5"
+        and LOCAL_EMBEDDING_MODEL_PATH.is_dir()
+        else EMBEDDING_MODEL
+    )
     try:
-        return SentenceTransformer(EMBEDDING_MODEL, device=EMBEDDING_DEVICE)
+        return SentenceTransformer(
+            model_path,
+            device="cpu",
+            cache_folder=str(EMBEDDING_CACHE_PATH),
+        )
     except (OSError, RuntimeError, ValueError) as error:
         raise RuntimeError(
             f"Could not load embedding model '{EMBEDDING_MODEL}' on device "
