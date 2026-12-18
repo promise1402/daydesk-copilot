@@ -5,7 +5,11 @@ from pathlib import Path
 
 import chromadb
 
-from daydesk.config import VECTOR_STORE_COLLECTION, VECTOR_STORE_PATH
+from daydesk.config import (
+    VECTOR_STORE_COLLECTION,
+    VECTOR_STORE_PATH,
+    resolve_project_path,
+)
 from daydesk.schemas import EmbeddedChunk, RetrievedChunk
 
 _RESERVED_METADATA_KEYS = {"source", "chunk_index"}
@@ -19,8 +23,7 @@ class VectorStore:
         path: str | Path | None = None,
         collection_name: str | None = None,
     ) -> None:
-        configured_path = Path(VECTOR_STORE_PATH if path is None else path).expanduser()
-        self.path = configured_path.resolve()
+        self.path = resolve_project_path(VECTOR_STORE_PATH if path is None else path)
 
         self.collection_name = (
             VECTOR_STORE_COLLECTION if collection_name is None else collection_name

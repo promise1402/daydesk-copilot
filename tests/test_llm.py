@@ -8,6 +8,7 @@ from unittest.mock import patch
 import llama_cpp
 
 import daydesk.llm as llm
+from daydesk.config import PROJECT_ROOT
 
 
 class LoadLlmTests(unittest.TestCase):
@@ -23,7 +24,7 @@ class LoadLlmTests(unittest.TestCase):
         self.temp_directory.cleanup()
 
     def test_loads_configured_relative_model_with_cpu_settings(self) -> None:
-        relative_path = self.model_path.relative_to(llm.PROJECT_ROOT)
+        relative_path = self.model_path.relative_to(PROJECT_ROOT)
         expected_model = self.model_path.resolve()
         model = object()
 
@@ -45,7 +46,7 @@ class LoadLlmTests(unittest.TestCase):
         )
 
     def test_relative_path_resolves_from_project_root_not_working_directory(self) -> None:
-        relative_path = self.model_path.relative_to(llm.PROJECT_ROOT)
+        relative_path = self.model_path.relative_to(PROJECT_ROOT)
         expected_model = self.model_path.resolve()
         original_directory = Path.cwd()
 

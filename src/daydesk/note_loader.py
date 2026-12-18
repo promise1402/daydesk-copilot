@@ -26,6 +26,7 @@ def load_notes(notes_dir: str | Path) -> list[NoteDocument]:
     if not directory.is_dir():
         raise NotADirectoryError(f"Notes path is not a directory: {directory}")
 
+    resolved_directory = directory.resolve()
     note_paths = sorted(
         (
             path
@@ -34,4 +35,17 @@ def load_notes(notes_dir: str | Path) -> list[NoteDocument]:
         ),
         key=lambda path: path.name,
     )
-    return [load_note(path) for path in note_paths]
+    notes: list[NoteDocument] = []
+    for path in note_paths:
+        resolved_path = path.resolve()
+        if not resolved_path.is_relative_to(resolved_directory):
+            raise ValueError(
+                f"Note file resolves outside the notes directory: {path}"
+            )
+        notes.append(
+            NoteDocument(
+                source=str(path),
+                content=resolved_path.read_text(encoding="utf-8"),
+            )
+        )
+    return notes

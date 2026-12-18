@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from daydesk.note_loader import load_note, load_notes
 from daydesk.schemas import NoteDocument
@@ -78,6 +79,64 @@ class NoteLoaderTests(unittest.TestCase):
         note_path.write_text(content, encoding="utf-8")
 
         self.assertEqual(load_note(note_path).content, content)
+
+    def test_rejects_supported_symlink_that_resolves_outside_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as external_directory:
+            external_note = Path(external_directory) / "external.md"
+            external_note.write_text("External note.", encoding="utf-8")
+            linked_note = self.notes_dir / "external.md"
+            try:
+                linked_note.symlink_to(external_note)
+            except (NotImplementedError, OSError) as error:
+                self.skipTest(f"Symlinks are unavailable: {error}")
+
+            read_paths: list[Path] = []
+            original_read_text = Path.read_text
+
+            def record_read(
+                path: Path,
+                *args: object,
+                **kwargs: object,
+            ) -> str:
+                read_paths.append(path)
+                return original_read_text(path, *args, **kwargs)
+
+            with (
+                patch.object(Path, "read_text", new=record_read),
+                self.assertRaisesRegex(ValueError, "outside the notes directory"),
+            ):
+                load_notes(self.notes_dir)
+            self.assertNotIn(external_note.resolve(), read_paths)
+
+    def test_loads_supported_symlink_whose_target_is_inside_directory(self) -> None:
+        nested_directory = self.notes_dir / "nested"
+        nested_directory.mkdir()
+        target = nested_directory / "target.txt"
+        target.write_text("Inside note.", encoding="utf-8")
+        linked_path = self.notes_dir / "linked.md"
+        try:
+            linked_path.symlink_to(target)
+        except (NotImplementedError, OSError) as error:
+            self.skipTest(f"Symlinks are unavailable: {error}")
+
+        read_paths: list[Path] = []
+        original_read_text = Path.read_text
+
+        def record_read(
+            path: Path,
+            *args: object,
+            **kwargs: object,
+        ) -> str:
+            read_paths.append(path)
+            return original_read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", new=record_read):
+            notes = load_notes(self.notes_dir)
+
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0].source, str(linked_path))
+        self.assertEqual(notes[0].content, "Inside note.")
+        self.assertEqual(read_paths, [target.resolve()])
 
 
 if __name__ == "__main__":

@@ -56,6 +56,7 @@ The repository currently implements:
 - Local 384-dimensional BGE embeddings.
 - Persistent ChromaDB vector storage.
 - Source-level vector-store listing, deletion, and reconciliation.
+- Safe directory-level note indexing preparation and managed-source cleanup.
 - Semantic question retrieval.
 - A local llama-cpp-python runtime for a Qwen3 GGUF model.
 - Grounded answer generation and citation mapping.
@@ -67,7 +68,7 @@ The following are not currently implemented:
 
 - A complete CLI for indexing and asking questions.
 - A web or desktop interface.
-- Automatic file watching or directory-level indexing and re-indexing orchestration.
+- Automatic file watching or CLI-driven directory indexing and re-indexing.
 - Incremental indexing based on file modification times.
 - A similarity-threshold policy for rejecting weak retrieval results.
 - A chat history or persistent conversation state.
@@ -135,9 +136,11 @@ is responsible for:
 - Encoding natural-language questions.
 - Producing normalized embeddings suitable for cosine similarity.
 
-The model is configured with `EMBEDDING_MODEL` and `EMBEDDING_DEVICE`.
-The default model name is `BAAI/bge-small-en-v1.5`, and the default device is
-`cpu`. The model produces 384-dimensional vectors for this architecture.
+The model is configured with `EMBEDDING_MODEL`; embedding inference is
+CPU-only. `EMBEDDING_DEVICE` defaults to `cpu`, and attempts to select another
+device are rejected before loading the model. The default model name is
+`BAAI/bge-small-en-v1.5`. The model produces 384-dimensional vectors for this
+architecture.
 
 `load_embedding_model()` constructs `SentenceTransformer` only when called.
 Normal module imports do not load the model. `embed_chunks()`:
@@ -221,10 +224,10 @@ Implemented pipeline stages:
 6. Retrieved chunks can be supplied to answer generation.
 7. Answers can be mapped to trusted citation metadata.
 
-Source-level vector-store reconciliation primitives are implemented, but the
-directory scan, indexing orchestration, and CLI that connect them are not yet
-implemented. Conversation state and future tools also remain separate stages
-awaiting integration.
+Source-level vector-store reconciliation and safe directory-level indexing
+preparation are implemented. The `index` and `ask` CLI commands that expose
+these workflows are not yet implemented. Conversation state and future tools
+also remain separate stages awaiting integration.
 
 ## 7. Current Repository Structure
 
@@ -244,6 +247,7 @@ awaiting integration.
 │   ├── __init__.py
 │   ├── config.py
 │   ├── cli.py
+│   ├── indexing.py
 │   ├── schemas.py
 │   ├── note_loader.py
 │   ├── chunker.py
@@ -260,6 +264,9 @@ awaiting integration.
 - `config.py`: Loads environment configuration and supplies defaults.
 - `cli.py`: Currently contains only `main()` and prints a welcome message.
   It does not parse arguments or integrate the RAG pipeline.
+- `indexing.py`: Prepares a complete notes inventory, assigns canonical
+  project-relative source identities, and reconciles only managed sources.
+  It does not expose CLI commands.
 - `schemas.py`: Defines Pydantic 2 models for notes, chunks, embeddings,
   search, retrieval, citations, and generated answers.
 - `note_loader.py`: Loads one supported note or all supported notes in a
@@ -311,6 +318,12 @@ VectorStore.search(
     top_k: int = 5,
 ) -> list[RetrievedChunk]
 
+index_notes(
+    notes_dir: str | Path | None = None,
+    *,
+    prune_empty: bool = False,
+) -> IndexSummary
+
 retrieve_chunks(
     question: str,
     model: SentenceTransformer,
@@ -323,7 +336,7 @@ load_llm() -> Llama
 generate_answer(
     question: str,
     retrieved_chunks: Sequence[RetrievedChunk],
-    model: Llama,
+    model: Llama | None = None,
 ) -> GeneratedAnswer
 ```
 
@@ -336,7 +349,8 @@ stable. Existing public signatures should not change silently.
 
 Contains user documents. The loader supports `.md` and `.txt` files. Directory
 loading is not recursive: it reads direct child files, sorts filenames by name,
-and ignores unsupported direct children.
+ignores unsupported direct children, and rejects supported symlinks that
+resolve outside the configured directory.
 
 The repository has a sample file:
 
@@ -345,23 +359,27 @@ data/notes/sample.md
 ```
 
 Personal notes should be treated as private and should not normally be committed.
-The intended policy is:
+Git ignores Markdown and text files anywhere under this directory except the
+tracked sample note:
 
 - Personal notes should be ignored by default.
 - `data/notes/sample.md` is a safe example and remains tracked.
-- Future example notes must be deliberately selected and reviewed before
-  commit.
+- Future example notes must be deliberately selected, reviewed, and explicitly
+  unignored before commit.
 - Private note files must never be added accidentally with broad Git commands.
 
-The current `.gitignore` does **not** yet ignore `data/notes/` as a whole.
-This section describes the recommended policy only. The `.gitignore` is not
-being changed by the current documentation task.
+The notes directory itself is not ignored, and subdirectories are not scanned
+by the current loader.
 
 ### `data/index/`
 
 Used for persistent ChromaDB storage. It is ignored by Git. It contains derived
-embeddings and source metadata, but the current code does not implement an
-automatic ingestion command or automatic re-indexing.
+embeddings and source metadata. Relative `VECTOR_STORE_PATH` values resolve
+from the project root rather than the process working directory. The indexing
+service is implemented, but no automatic indexing or CLI command runs it.
+Existing indexes created with another working-directory-relative path are not
+automatically discovered or migrated; configure the existing absolute path if
+it must remain in use.
 
 ### `data/state/`
 
@@ -377,6 +395,7 @@ The whole directory is ignored by Git. Model files must remain here:
   `data/models/bge-small-en-v1.5/`
 - Qwen3 GGUF:
   `data/models/qwen3-1.7b-gguf/Qwen3-1.7B-Q8_0.gguf`
+- Sentence Transformers cache directory: `data/models/`
 
 Model caches and private Hugging Face cache data must not be committed.
 
@@ -392,7 +411,23 @@ source string and content. A missing file, unsupported extension, or directory
 argument produces an appropriate error.
 
 `load_notes()` validates that the directory exists, ignores unsupported direct
-children, and sorts supported filenames by name.
+children, sorts supported filenames by name, and rejects supported symlinks
+whose resolved target is outside the notes directory.
+For accepted symlinks, it reads through the resolved target while preserving
+the supplied source spelling. This is not an atomic filesystem snapshot: a
+concurrent filesystem change can still race with path resolution or reading.
+
+The indexing service resolves its configured notes directory from the project
+root. It rewrites loaded note source values to project-root-relative POSIX
+paths before chunking. Relative and absolute spellings of the same physical
+note therefore produce the same canonical source.
+
+Only canonical sources whose resolved paths are inside the configured notes
+directory are managed by the indexing service. Absolute, malformed,
+non-canonical, and otherwise unknown legacy source identifiers are preserved
+and are not reconciled or deleted automatically. Existing absolute-path index
+records are not silently migrated; they can remain alongside newly indexed
+canonical records until a deliberate migration strategy is approved.
 
 ### Text Chunking
 
@@ -440,8 +475,9 @@ chunk with its vector.
 ### Vector Persistence
 
 `VectorStore` opens a persistent ChromaDB client in `data/index/` by default,
-or in a configured path. The collection is named `daydesk_chunks` by default.
-The collection uses cosine distance.
+or in a configured path. Relative paths resolve from the project root;
+explicit absolute paths are preserved. The collection is named
+`daydesk_chunks` by default and uses cosine distance.
 
 Upsert deduplicates records by stable ID within one call and replaces existing
 records with the same source and chunk index. Empty upserts are no-ops.
@@ -476,8 +512,9 @@ The current source-level behavior is:
 3. **Extended note:** Reconciliation upserts existing IDs and inserts new IDs
    for additional chunks.
 4. **Deleted note:** Removing a note file alone does not change ChromaDB.
-   `delete_source()` can remove its records, but directory scanning and
-   deleted-source orchestration are not implemented.
+   The `index_notes()` service detects missing managed sources and removes
+   them after preparation succeeds; the CLI command that invokes the service
+   is not implemented.
 5. **Multiple notes:** Reconciliation filters and deletes by the exact source,
    so other source records remain untouched.
 
@@ -492,38 +529,44 @@ have been upserted and cleanup may be incomplete.
 These operations do not provide rollback or transactionality. No claim is made
 that a source reconciliation is atomic.
 
-#### Directory-Level Indexing Strategy (Planned)
+#### Directory-Level Indexing Preparation and Reconciliation
 
-The source-level methods are implemented, but an indexing command that scans
-and reconciles an entire notes directory is not. Its future orchestration
-should:
+The `index_notes()` application service prepares and reconciles a directory
+inventory; the CLI command that invokes it is not implemented. It:
 
-1. Complete the non-recursive scan and determine the full supported-source
-   inventory.
-2. Load, chunk, and embed all supported notes successfully before any
-   persistent index mutation.
-3. Reconcile each current source with `reconcile_source()`.
-4. Remove indexed sources absent from the complete inventory with
-   `delete_source()`.
-5. Leave unrelated sources untouched.
+1. Resolves the notes directory from the project root and loads supported
+   direct-child files.
+2. Canonicalizes each source as a project-root-relative POSIX path and rejects
+   file paths outside the configured notes directory.
+3. Chunks and validates the complete note inventory.
+4. Loads the embedding model only if non-empty chunks need embeddings, then
+   embeds and validates the complete batch.
+5. Only after preparation succeeds, reconciles current sources and removes
+   stale canonical sources that resolve within the managed notes directory.
+6. Preserves sources outside that directory and non-canonical or unknown
+   legacy identifiers.
 
-A scan, note-load, chunking, or embedding failure must abort before mutation
-and leave existing indexed data unchanged. Once persistent mutation starts,
-later operations can fail after earlier sources have changed; the overall
-directory update is not guaranteed to be atomic and cannot be described as
-transactional.
+A scan, note-load, chunking, embedding, or preparation-validation failure
+aborts before mutation and leaves existing indexed records unchanged. Once
+persistent mutation starts, later operations can fail after earlier sources
+change; directory reconciliation is not atomic or transactional.
 
-If the directory contains no supported notes while the collection has indexed
-sources, the future command must not silently remove the entire index. It must
-require explicit user confirmation or an explicit pruning option; the exact
-CLI mechanism remains a design decision.
+An empty or whitespace-only configured `NOTES_DIR` is rejected before path
+resolution, scanning, or vector-store access. Unset `NOTES_DIR` uses
+`data/notes/`.
 
-The current tests cover source listing and deletion, repeated reconciliation,
-shortened and extended sources, empty-source reconciliation, unrelated-source
-preservation, search results after stale deletion, failed and partially
-successful upserts, deletion failure, and compatibility of `upsert_chunks()`.
-No manifest database, file watcher, or extra dependency is used or required by
-the current source-level implementation.
+If the directory contains no supported notes, `index_notes()` is a no-op unless
+called with `prune_empty=True`. The future CLI should expose this as a deliberate
+opt-in, for example `--prune-empty`. When pruning is enabled, only canonical
+sources under the configured directory are removed; unknown and legacy sources
+remain. `prune_empty` must be a Python Boolean; other values are rejected
+before scanning or vector-store access.
+
+A supported note with empty content is distinct from an empty inventory. It is
+reconciled to zero chunks, removing only its own previous chunks while leaving
+other managed and unrelated sources untouched.
+
+No manifest database, file watcher, or extra dependency is used or required.
 
 ### Similarity Search
 
@@ -581,6 +624,8 @@ The available notes do not contain enough information to answer this question.
 ```
 
 It does not call the tokenizer or language model.
+`generate_answer()` accepts `model=None` for empty retrieval. A model is
+required when retrieved chunks are present.
 
 If the model itself abstains, that text is returned as the answer. No
 citations are created for an abstention unless the model supplies a valid
@@ -590,6 +635,8 @@ numeric marker.
 
 `generate_answer()` validates `question` using `SearchQuery(query=question)`.
 It does not initialize embeddings, ChromaDB, or the Llama model.
+For empty retrieval, `model=None` is valid and returns the deterministic
+abstention. For non-empty retrieval, a model is required.
 
 The model context is sized incrementally:
 
@@ -618,6 +665,7 @@ is taken only from the `RetrievedChunk` matched by its numeric reference.
 
 The example defines:
 
+- `NOTES_DIR=data/notes/`
 - `EMBEDDING_MODEL=BAAI/bge-small-en-v1.5`
 - `EMBEDDING_DEVICE=cpu`
 - `VECTOR_STORE_PATH=data/index/`
@@ -625,7 +673,23 @@ The example defines:
 - `LLM_MODEL_PATH=data/models/qwen3-1.7b-gguf/Qwen3-1.7B-Q8_0.gguf`
 
 `config.py` loads `.env` and uses `os.getenv()` with the same defaults.
-Relative model paths resolve from the project root by `llm.py`.
+Unset `NOTES_DIR` defaults to `data/notes/`; empty or whitespace-only values
+are rejected by the indexing service before path resolution. The indexing
+service's configured notes directory, vector-store paths, and LLM paths resolve
+relative to the project root. Direct `load_note()` and `load_notes()` calls
+retain the path semantics supplied by their caller.
+Explicit absolute notes and vector-store paths are preserved. Absolute LLM
+paths remain restricted to `data/models/`.
+Existing notes or indexes located through older working-directory-relative
+paths are not moved or automatically discovered; use explicit absolute paths
+to continue using data stored elsewhere.
+
+The embedding cache path is fixed at the project-root `data/models/` directory
+and passed to Sentence Transformers with its supported `cache_folder`
+parameter. If the default BGE model already exists at
+`data/models/bge-small-en-v1.5/`, the loader uses that local directory directly;
+otherwise it uses the configured model identifier and project cache. Model
+loading remains lazy.
 
 ### Environment Rules
 
@@ -644,6 +708,7 @@ The current development environment is configured for CPU execution:
 - The README documents a CPU PyTorch wheel.
 - The local Llama instance uses `n_gpu_layers=0`.
 - `n_threads=2` and `n_threads_batch=2` are used.
+- Non-CPU embedding-device configuration is rejected.
 
 At present, development and verification occur inside GitHub Codespaces. This
 is a remote hosted Linux environment, not the user's eventual physical
@@ -652,9 +717,9 @@ CPU-only runtime used for development. It does not change the application's
 local-first architecture or the intention to run inference on the user's own
 machine.
 
-No usable inference GPU should be assumed by application code. Model size and
+No inference GPU is used or required by application code. Model size and
 CPU/RAM resources should be treated as practical constraints. The 1.7B Q8
-Qwen3 artifact and CPU-only BGE model are selected for local, modest-scale
+Qwen3 artifact and BGE model are selected for local, modest-scale CPU
 experimentation.
 
 These are current environment choices, not claims of permanent minimum
@@ -669,22 +734,28 @@ discoverable with:
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
 
-The normal suite contains 86 tests across seven test modules. There are no
+The normal suite contains 109 tests across eight test modules. There are no
 plain pytest functions or pytest fixtures in the repository.
 
 Test coverage includes:
 
 - `test_note_loader.py`: Markdown/text loading, directory behavior, sorting,
-  unsupported files, missing paths, and UTF-8.
+  unsupported files, missing paths, UTF-8, and inside/outside symlink handling.
 - `test_chunker.py`: Chunk boundaries, overlap, defaults, validation, Unicode,
   and whitespace.
-- `test_embeddings.py`: Configuration, model loading, normalized embeddings,
-  Pydantic validation, mismatch handling, and import safety.
+- `test_embeddings.py`: Configuration, CPU-only model loading, project-local
+  cache selection, normalized embeddings, Pydantic validation, mismatch
+  handling, and import safety.
 - `test_vector_store.py`: Persistence, upsert, cosine search, metadata
   validation, dimensions, invalid vectors, source listing and deletion,
   repeated/shortened/extended/empty-source reconciliation, unrelated-source
   preservation, stale search results, partial-upsert failure, and deletion
   failure.
+- `test_indexing.py`: Canonical source identity, project-root path resolution,
+  managed-source ownership, invalid-notes-path and pruning guards,
+  empty-inventory protection, empty-document reconciliation, persisted-data
+  preservation across preparation failures, persistent-phase failure behavior,
+  and preservation of malformed, unknown, and legacy sources.
 - `test_retrieval.py`: Question and top-k validation, embedding, search
   forwarding, and empty retrieval.
 - `test_llm.py`: Model path safety, CPU settings, initialization errors,
@@ -707,6 +778,8 @@ separate manual smoke checks that are run only when explicitly needed.
 - Validate question text, chunk metadata, vectors, paths, and generated
   responses.
 - Reject LLM model paths outside `data/models/`.
+- Ignore private Markdown and text notes under `data/notes/` while preserving
+  the tracked sample note.
 - Use clear exceptions and preserve exception causes where useful.
 - Do not silently truncate prompt excerpts.
 - Preserve complete retrieval order.
@@ -726,14 +799,13 @@ separate manual smoke checks that are run only when explicitly needed.
 7. Explicit local llama-cpp-python runtime.
 8. Real local Qwen3 GGUF loading and answer generation implementation.
 9. Source-level vector-store listing, deletion, and reconciliation.
+10. Safe directory-level note indexing preparation and managed-source cleanup.
 
 ### Current / Next
 
-1. Directory-level indexing and re-indexing orchestration using the existing
-   source-level vector-store methods.
-2. CLI integration for indexing and asking questions.
-3. README updates for executable usage.
-4. CLI argument and orchestration tests.
+1. CLI integration for indexing and asking questions.
+2. README updates for executable usage.
+3. CLI argument and orchestration tests.
 
 ### Planned
 
@@ -753,8 +825,7 @@ The next milestone should connect existing modules through a small command-line
 experience. The most likely separation is:
 
 - **Indexing:** discover notes, chunk them, generate embeddings, reconcile each
-  source with the existing vector-store methods, remove deleted sources, and
-  persist the current chunks in ChromaDB.
+  source through the existing `index_notes()` service, and display its summary.
 - **Asking:** load the embedding model and vector store, retrieve chunks, load
   the LLM, and generate and display an answer.
 
@@ -786,13 +857,10 @@ should not be added until explicitly requested.
 
 ### Module Reuse
 
-- `index` should reuse `load_notes`, `chunk_document`, `load_embedding_model`,
-  `embed_chunks`, `VectorStore.list_sources()`,
-  `VectorStore.reconcile_source()`, and `VectorStore.delete_source()`.
-- The existing source-level methods handle per-source upsert and stale-chunk
-  removal. Directory scanning, preparation-before-mutation orchestration, and
-  deleted-source selection remain responsibilities of the future CLI index
-  workflow.
+- `index` should call `index_notes()` rather than duplicating preparation,
+  source identity, empty-inventory protection, or managed-source cleanup.
+- The CLI should expose explicit empty-inventory pruning opt-in and report
+  partial persistent-mutation failures without claiming atomicity.
 - `ask` should reuse `load_embedding_model`, `VectorStore`, `retrieve_chunks`,
   `load_llm`, and `generate_answer`.
 - Configuration should remain in `config.py`.
@@ -816,8 +884,8 @@ The CLI should:
 - Treat an empty supported-note inventory as an unsafe full-pruning condition
   when the existing index is non-empty. Require explicit approval or an
   approved pruning option before deleting indexed sources.
-- Complete directory scan, note loading, chunking, and embedding preparation
-  before modifying the persistent index.
+- Delegate the complete directory scan, note loading, chunking, and embedding
+  preparation to `index_notes()` before persistent index mutations begin.
 - Surface partial index-mutation failures; do not describe source reconciliation
   as atomic unless the implementation provides and verifies transaction support.
 - Keep similarity scores hidden by default.
@@ -866,17 +934,14 @@ No new environment variables are necessary for the MVP.
 ### Ordered Implementation Sequence
 
 1. Define standard-library `argparse` subcommands.
-2. Add the `index` orchestration path, using source-level reconciliation and
-   deletion methods already implemented by `VectorStore`.
-3. Require full note scanning/loading/chunking/embedding preparation before
-   persistent mutations; guard empty-directory pruning with explicit approval.
-4. Add CLI tests for indexing, including preparation failures, empty notes,
-   deleted sources, and unrelated-source preservation.
-5. Add a thin `ask` orchestration path.
-6. Format answers and citation metadata.
-7. Add CLI tests for argument parsing, empty retrieval, and errors.
-8. Update README usage.
-9. Perform only a mocked test run; run a real smoke test only after explicit
+2. Add a thin `index` command that calls the existing `index_notes()` service.
+3. Add CLI tests for parsing, index summaries, and operational errors.
+4. Add a thin `ask` orchestration path that loads the LLM only for non-empty
+   retrieval.
+5. Format answers and citation metadata.
+6. Add CLI tests for empty retrieval, citations, and errors.
+7. Update README command usage.
+8. Perform only a mocked test run; run a real smoke test only after explicit
    approval.
 
 ### Architectural Decisions Requiring Approval
@@ -922,7 +987,7 @@ but an autonomous agent loop should not be introduced prematurely.
 10. Do not add paid APIs or cloud-hosted model dependencies.
 11. Do not add OpenAI API dependencies.
 12. Use free, locally runnable models only.
-13. Keep inference CPU-compatible with the current runtime.
+13. Keep all inference CPU-only.
 14. Keep model files and caches inside `data/models/`.
 15. Never commit model weights, private notes, indexes, secrets, or local state.
 16. Do not install software globally or use system package managers.
