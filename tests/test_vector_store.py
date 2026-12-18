@@ -1,6 +1,8 @@
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -32,6 +34,46 @@ class VectorStoreTests(unittest.TestCase):
             ),
             embedding=embedding,
         )
+
+    def make_source_chunks(
+        self,
+        source: str,
+        count: int,
+        text_prefix: str = "Chunk",
+    ) -> list[EmbeddedChunk]:
+        return [
+            self.make_chunk(
+                f"{text_prefix} {index}",
+                source,
+                index,
+                [1.0, 0.0],
+            )
+            for index in range(count)
+        ]
+
+    def ids_for_source(self, source: str) -> set[str]:
+        matches = self.store._collection.get(
+            where={"source": source},
+            include=["metadatas"],
+        )
+        return set(matches["ids"])
+
+    def records_for_source(
+        self,
+        source: str,
+    ) -> dict[str, tuple[str | None, dict[str, object] | None]]:
+        matches = self.store._collection.get(
+            where={"source": source},
+            include=["documents", "metadatas"],
+        )
+        return {
+            record_id: (document, metadata)
+            for record_id, document, metadata in zip(
+                matches["ids"],
+                matches["documents"],
+                matches["metadatas"],
+            )
+        }
 
     def test_creates_collection_and_empty_search_returns_no_results(self) -> None:
         results = self.store.search([1.0, 0.0])
@@ -174,6 +216,284 @@ class VectorStoreTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "same size"):
             self.store.upsert_chunks(chunks)
+
+    def test_lists_distinct_sources(self) -> None:
+        self.store.upsert_chunks(
+            [
+                *self.make_source_chunks("notes/first.md", 2),
+                *self.make_source_chunks("notes/second.md", 2),
+            ]
+        )
+
+        self.assertEqual(
+            self.store.list_sources(),
+            {"notes/first.md", "notes/second.md"},
+        )
+
+    def test_lists_sources_from_empty_collection(self) -> None:
+        self.assertEqual(self.store.list_sources(), set())
+
+    def test_deletes_one_source(self) -> None:
+        self.store.upsert_chunks(
+            [
+                *self.make_source_chunks("notes/delete.md", 3),
+                *self.make_source_chunks("notes/keep.md", 2),
+            ]
+        )
+
+        self.store.delete_source("notes/delete.md")
+
+        self.assertEqual(self.ids_for_source("notes/delete.md"), set())
+        self.assertEqual(
+            self.ids_for_source("notes/keep.md"),
+            {
+                "notes/keep.md::0",
+                "notes/keep.md::1",
+            },
+        )
+
+    def test_deleting_source_that_does_not_exist_is_safe(self) -> None:
+        self.store.upsert_chunks(self.make_source_chunks("notes/keep.md", 1))
+
+        self.store.delete_source("notes/missing.md")
+
+        self.assertEqual(
+            self.ids_for_source("notes/keep.md"),
+            {"notes/keep.md::0"},
+        )
+
+    def test_repeated_reconciliation_has_no_duplicates(self) -> None:
+        chunks = self.make_source_chunks("notes/repeated.md", 10)
+        self.store.reconcile_source("notes/repeated.md", chunks)
+        self.store.reconcile_source("notes/repeated.md", chunks)
+
+        self.assertEqual(
+            len(self.ids_for_source("notes/repeated.md")),
+            10,
+        )
+
+    def test_reconcile_shortens_note_and_deletes_stale_chunks(self) -> None:
+        original = self.make_source_chunks("notes/short.md", 10, "Original")
+        shortened = self.make_source_chunks("notes/short.md", 6, "Current")
+        self.store.upsert_chunks(original)
+
+        self.store.reconcile_source("notes/short.md", shortened)
+
+        records = self.records_for_source("notes/short.md")
+        expected_ids = {f"notes/short.md::{index}" for index in range(6)}
+        self.assertEqual(set(records), expected_ids)
+        self.assertEqual(len(records), 6)
+        self.assertEqual(
+            {record_id: document for record_id, (document, _) in records.items()},
+            {
+                f"notes/short.md::{index}": f"Current {index}"
+                for index in range(6)
+            },
+        )
+        self.assertFalse(
+            any(f"notes/short.md::{index}" in records for index in range(6, 10))
+        )
+
+    def test_reconcile_extends_note_and_preserves_existing_ids(self) -> None:
+        original = self.make_source_chunks("notes/long.md", 6, "Original")
+        extended = self.make_source_chunks("notes/long.md", 10, "Current")
+        self.store.upsert_chunks(original)
+
+        self.store.reconcile_source("notes/long.md", extended)
+
+        records = self.records_for_source("notes/long.md")
+        expected_ids = {f"notes/long.md::{index}" for index in range(10)}
+        self.assertEqual(set(records), expected_ids)
+        self.assertEqual(len(records), 10)
+        self.assertEqual(
+            {record_id: document for record_id, (document, _) in records.items()},
+            {
+                f"notes/long.md::{index}": f"Current {index}"
+                for index in range(10)
+            },
+        )
+        self.assertTrue(
+            all(f"notes/long.md::{index}" in records for index in range(6, 10))
+        )
+
+    def test_reconcile_empty_chunk_list_removes_source(self) -> None:
+        self.store.upsert_chunks(
+            [
+                *self.make_source_chunks("notes/empty.md", 4),
+                self.make_chunk(
+                    "Keep document 0",
+                    "notes/keep.md",
+                    0,
+                    [0.0, 1.0],
+                    {"category": "protected"},
+                ),
+                self.make_chunk(
+                    "Keep document 1",
+                    "notes/keep.md",
+                    1,
+                    [0.0, 1.0],
+                    {"category": "protected"},
+                ),
+            ]
+        )
+        unrelated_before = self.records_for_source("notes/keep.md")
+
+        self.store.reconcile_source("notes/empty.md", [])
+
+        self.assertEqual(self.ids_for_source("notes/empty.md"), set())
+        self.assertEqual(
+            self.records_for_source("notes/keep.md"),
+            unrelated_before,
+        )
+
+    def test_reconcile_rejects_chunks_from_another_source(self) -> None:
+        chunks = self.make_source_chunks("notes/other.md", 2)
+
+        with self.assertRaisesRegex(ValueError, "belong to source"):
+            self.store.reconcile_source("notes/target.md", chunks)
+
+        self.assertEqual(self.ids_for_source("notes/target.md"), set())
+
+    def test_reconcile_preserves_unrelated_sources(self) -> None:
+        self.store.upsert_chunks(
+            [
+                *self.make_source_chunks("notes/change.md", 4),
+                *self.make_source_chunks("notes/keep.md", 3),
+            ]
+        )
+
+        self.store.reconcile_source(
+            "notes/change.md",
+            self.make_source_chunks("notes/change.md", 2),
+        )
+
+        self.assertEqual(
+            self.ids_for_source("notes/change.md"),
+            {"notes/change.md::0", "notes/change.md::1"},
+        )
+        self.assertEqual(
+            self.ids_for_source("notes/keep.md"),
+            {
+                "notes/keep.md::0",
+                "notes/keep.md::1",
+                "notes/keep.md::2",
+            },
+        )
+
+    def test_deleted_chunks_are_not_returned_by_search(self) -> None:
+        self.store.upsert_chunks(self.make_source_chunks("notes/short.md", 10))
+        self.store.reconcile_source(
+            "notes/short.md",
+            self.make_source_chunks("notes/short.md", 6),
+        )
+
+        results = self.store.search([1.0, 0.0], top_k=20)
+
+        self.assertEqual(len(results), 6)
+        self.assertTrue(
+            all(result.source == "notes/short.md" for result in results)
+        )
+
+    def test_failed_upsert_does_not_delete_stale_chunks(self) -> None:
+        self.store.upsert_chunks(self.make_source_chunks("notes/source.md", 10))
+        original_ids = self.ids_for_source("notes/source.md")
+        upsert_error = RuntimeError("upsert failed before writing")
+
+        with (
+            patch.object(
+                self.store,
+                "upsert_chunks",
+                side_effect=upsert_error,
+            ),
+            patch.object(self.store._collection, "delete") as delete,
+            self.assertRaises(RuntimeError) as caught,
+        ):
+            self.store.reconcile_source(
+                "notes/source.md",
+                self.make_source_chunks("notes/source.md", 6),
+            )
+
+        self.assertIs(caught.exception, upsert_error)
+        delete.assert_not_called()
+        self.assertEqual(self.ids_for_source("notes/source.md"), original_ids)
+
+    def test_partial_upsert_exception_does_not_attempt_stale_deletion(self) -> None:
+        self.store.upsert_chunks(self.make_source_chunks("notes/source.md", 10))
+        partial_error = RuntimeError("partial upsert failed")
+
+        def partial_upsert(_chunks: Sequence[EmbeddedChunk]) -> None:
+            self.store._collection.upsert(
+                ids=["notes/source.md::0"],
+                embeddings=[[1.0, 0.0]],
+                documents=["Partially written chunk"],
+                metadatas=[
+                    {
+                        "source": "notes/source.md",
+                        "chunk_index": 0,
+                    }
+                ],
+            )
+            raise partial_error
+
+        with (
+            patch.object(
+                self.store,
+                "upsert_chunks",
+                side_effect=partial_upsert,
+            ),
+            patch.object(self.store._collection, "delete") as delete,
+            self.assertRaises(RuntimeError) as caught,
+        ):
+            self.store.reconcile_source(
+                "notes/source.md",
+                self.make_source_chunks("notes/source.md", 6),
+            )
+
+        self.assertIs(caught.exception, partial_error)
+        delete.assert_not_called()
+        records = self.records_for_source("notes/source.md")
+        self.assertEqual(len(records), 10)
+        self.assertEqual(
+            records["notes/source.md::0"][0],
+            "Partially written chunk",
+        )
+        self.assertIn("notes/source.md::9", records)
+
+    def test_stale_deletion_failure_preserves_error(self) -> None:
+        self.store.upsert_chunks(self.make_source_chunks("notes/source.md", 10))
+        deletion_error = RuntimeError("stale deletion failed")
+
+        with (
+            patch.object(
+                self.store._collection,
+                "delete",
+                side_effect=deletion_error,
+            ),
+            self.assertRaises(RuntimeError) as caught,
+        ):
+            self.store.reconcile_source(
+                "notes/source.md",
+                self.make_source_chunks("notes/source.md", 6),
+            )
+
+        self.assertIs(caught.exception, deletion_error)
+
+    def test_validate_delete_source_rejects_empty_source(self) -> None:
+        with self.assertRaisesRegex(ValueError, "non-empty"):
+            self.store.delete_source(" \t ")
+
+    def test_existing_upsert_chunks_behavior_remains_compatible(self) -> None:
+        chunks = self.make_source_chunks("notes/compatible.md", 2)
+
+        self.store.upsert_chunks(chunks)
+
+        self.assertEqual(
+            self.ids_for_source("notes/compatible.md"),
+            {
+                "notes/compatible.md::0",
+                "notes/compatible.md::1",
+            },
+        )
 
 
 if __name__ == "__main__":

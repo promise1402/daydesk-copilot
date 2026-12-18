@@ -66,6 +66,56 @@ class VectorStore:
             metadatas=[records[record_id][2] for record_id in record_ids],
         )
 
+    def list_sources(self) -> set[str]:
+        """Return all distinct sources represented in the collection."""
+        if self._collection.count() == 0:
+            return set()
+
+        matches = self._collection.get(include=["metadatas"])
+        metadatas = matches.get("metadatas") or []
+        sources: set[str] = set()
+        for metadata in metadatas:
+            if metadata is None:
+                continue
+            source = metadata.get("source")
+            if isinstance(source, str) and source:
+                sources.add(source)
+        return sources
+
+    def delete_source(self, source: str) -> None:
+        """Delete every indexed chunk belonging to one source."""
+        _validated_source(source)
+        self._collection.delete(where={"source": source})
+
+    def reconcile_source(
+        self,
+        source: str,
+        chunks: Sequence[EmbeddedChunk],
+    ) -> None:
+        """Synchronize one source with its current chunks."""
+        _validated_source(source)
+
+        if any(chunk.chunk.source != source for chunk in chunks):
+            raise ValueError(
+                f"All reconciled chunks must belong to source '{source}'"
+            )
+
+        existing = self._collection.get(
+            where={"source": source},
+            include=["metadatas"],
+        )
+        existing_ids = set(existing.get("ids") or [])
+
+        if chunks:
+            current_ids = {_record_id(chunk) for chunk in chunks}
+            self.upsert_chunks(chunks)
+            stale_ids = existing_ids - current_ids
+        else:
+            stale_ids = existing_ids
+
+        if stale_ids:
+            self._collection.delete(ids=sorted(stale_ids))
+
     def search(
         self,
         query_embedding: Iterable[float],
@@ -107,6 +157,11 @@ class VectorStore:
 def _record_id(embedded_chunk: EmbeddedChunk) -> str:
     chunk = embedded_chunk.chunk
     return f"{chunk.source}::{chunk.chunk_index}"
+
+
+def _validated_source(source: str) -> None:
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("source must be a non-empty string")
 
 
 def _chunk_metadata(
