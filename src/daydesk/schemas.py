@@ -32,3 +32,15 @@ class RetrievedChunk(BaseModel):
     source: NonEmptyString
     chunk_index: int = Field(ge=0)
     score: float = Field(allow_inf_nan=False)
+
+
+class AnswerCitation(BaseModel):
+    reference_id: str = Field(pattern=r"^[1-9]\d*$")
+    source: NonEmptyString
+    chunk_index: int = Field(ge=0)
+
+
+class GeneratedAnswer(BaseModel):
+    answer: NonEmptyString
+    citations: list[AnswerCitation] = Field(default_factory=list)
+    invalid_reference_ids: list[str] = Field(default_factory=list)

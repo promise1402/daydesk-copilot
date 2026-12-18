@@ -57,3 +57,56 @@ model = load_embedding_model()
 store = VectorStore()
 results = retrieve_chunks("What did I decide about the project?", model, store)
 ```
+
+## Local CPU LLM
+
+Load the configured local GGUF model explicitly with `load_llm()`. The model
+runs on the CPU without GPU offloading; keep and reuse the returned instance
+instead of loading it for every question.
+
+```python
+from daydesk.llm import load_llm
+
+llm = load_llm()
+```
+
+## Grounded local answers
+
+`generate_answer` takes a question, already-retrieved note chunks, and the
+already-loaded Qwen3 instance. It does not retrieve notes or load models. It
+asks the local model to answer only from the excerpts, use `/no_think`, and cite
+temporary numeric references. The returned answer retains valid markers, while
+structured citations map each marker to the original source filename and chunk
+index. Unrecognized reference markers are reported and are not trusted as
+citations.
+
+The model has a 4096-token context with 256 tokens reserved for generation.
+Prompt sizing uses the model tokenizer and reserves additional room for the
+chat template. Retrieved excerpts are considered in their original order and
+included whole; if the next excerpt does not fit, later excerpts are omitted.
+If even the first excerpt cannot fit, `generate_answer` raises `ValueError`.
+An empty retrieval returns a deterministic insufficient-context answer without
+calling the model.
+
+```python
+from daydesk.answer_generation import generate_answer
+from daydesk.embeddings import load_embedding_model
+from daydesk.llm import load_llm
+from daydesk.retrieval import retrieve_chunks
+from daydesk.vector_store import VectorStore
+
+question = "What did I decide about the project?"
+embedding_model = load_embedding_model()
+store = VectorStore()
+llm = load_llm()
+chunks = retrieve_chunks(question, embedding_model, store)
+result = generate_answer(question, chunks, llm)
+
+print(result.answer)
+for citation in result.citations:
+    print(
+        citation.reference_id,
+        citation.source,
+        citation.chunk_index,
+    )
+```

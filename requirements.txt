@@ -1,4 +1,5 @@
 pydantic>=2.7,<3
 chromadb>=0.5,<2
+llama-cpp-python>=0.3.38,<0.4
 python-dotenv>=1.0,<2
 sentence-transformers>=3.0,<6
